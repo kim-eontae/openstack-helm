@@ -1,0 +1,298 @@
+# Rook Ceph Cluster Helm Values (cluster + pools + storageclasses 통합)
+# helm install rook-ceph-cluster rook-release/rook-ceph-cluster -n rook-ceph -f values-rook-ceph-cluster.yaml
+#
+# 5-node 클러스터: MON 3 (control-plane), MGR 2, OSD 5대
+# Pool: volumes(64), backups(32), images(32), vms(32), ovn-data(32)
+---
+
+# -- Operator namespace (동일)
+operatorNamespace: rook-ceph
+
+# -- Toolbox 활성화 (ceph CLI 접근용)
+toolbox:
+  enabled: true
+
+# -- Monitoring (Prometheus 연동)
+monitoring:
+  enabled: true
+  createPrometheusRules: false
+
+# =============================================================================
+# CephCluster 설정
+# =============================================================================
+cephClusterSpec:
+  cephVersion:
+    image: quay.io/ceph/ceph:v18.2.7              # Reef LTS (패치 업)
+    allowUnsupported: false
+
+  dataDirHostPath: /var/lib/rook
+
+  mon:
+    count: 3
+    allowMultiplePerNode: false
+    volumeClaimTemplate:
+      spec:
+        storageClassName: ""                       # hostPath 사용 (MON)
+        resources:
+          requests:
+            storage: 10Gi
+
+  mgr:
+    count: 2
+    allowMultiplePerNode: false
+    modules:
+      - name: pg_autoscaler
+        enabled: true
+      - name: rook
+        enabled: true
+
+  dashboard:
+    enabled: true
+    ssl: false
+
+  network:
+    provider: host                                 # host networking (성능 우선)
+    connections:
+      requireMsgr2: true                           # msgr2 프로토콜 강제
+
+  crashCollector:
+    disable: false
+
+  cleanupPolicy:
+    confirmation: ""                               # 삭제 방지
+
+  # -- Placement: MON/MGR는 control-plane, OSD는 전체 노드
+  placement:
+    mon:
+      nodeAffinity:
+        requiredDuringSchedulingIgnoredDuringExecution:
+          nodeSelectorTerms:
+            - matchExpressions:
+                - key: node-role.kubernetes.io/control-plane
+                  operator: Exists
+      tolerations:
+        - key: node-role.kubernetes.io/control-plane
+          operator: Exists
+          effect: NoSchedule
+    mgr:
+      nodeAffinity:
+        requiredDuringSchedulingIgnoredDuringExecution:
+          nodeSelectorTerms:
+            - matchExpressions:
+                - key: node-role.kubernetes.io/control-plane
+                  operator: Exists
+      tolerations:
+        - key: node-role.kubernetes.io/control-plane
+          operator: Exists
+          effect: NoSchedule
+    osd:
+      tolerations:
+        - key: node-role.kubernetes.io/control-plane
+          operator: Exists
+          effect: NoSchedule
+
+  # -- Resource limits (공유 노드 보호)
+  resources:
+    mon:
+      requests:
+        cpu: "500m"
+        memory: "1Gi"
+      limits:
+        cpu: "2000m"
+        memory: "2Gi"
+    mgr:
+      requests:
+        cpu: "250m"
+        memory: "512Mi"
+      limits:
+        cpu: "1000m"
+        memory: "1Gi"
+    osd:
+      requests:
+        cpu: "500m"
+        memory: "2Gi"
+      limits:
+        cpu: "2000m"
+        memory: "4Gi"
+
+  # -- Storage: OSD 노드 5대 (실제 호스트명으로 변경 필요)
+  storage:
+    useAllNodes: false
+    useAllDevices: false
+    nodes:
+      - name: "mncsvrt06"                          # Master 1
+        devices:
+          - name: "sdb"
+      - name: "mncsvrt07"                          # Master 2
+        devices:
+          - name: "sdb"
+      - name: "mncsvrt08"                          # Master 3
+        devices:
+          - name: "sdb"
+      - name: "<CHANGE-ME>"                        # Worker 1 (실제 호스트명)
+        devices:
+          - name: "sdb"
+      - name: "mncstorage01"                       # Storage 노드
+        devices:
+          - name: "sda3"                           # 파티션 지정
+
+  removeOSDsIfOutAndSafeToRemove: true
+
+# =============================================================================
+# CephBlockPools
+# =============================================================================
+cephBlockPools:
+  # -- volumes: Cinder 볼륨 (메인 pool)
+  - name: volumes
+    spec:
+      failureDomain: host
+      replicated:
+        size: 3
+        requireSafeReplicaSize: true
+      parameters:
+        pg_num: "64"
+        pgp_num: "64"
+    storageClass:
+      enabled: true
+      name: general                                # OSH 호환 (MariaDB, RabbitMQ PVC)
+      isDefault: true
+      reclaimPolicy: Delete
+      allowVolumeExpansion: true
+      mountOptions:
+        - discard
+      parameters:
+        imageFormat: "2"
+        imageFeatures: layering
+        csi.storage.k8s.io/provisioner-secret-name: rook-csi-rbd-provisioner
+        csi.storage.k8s.io/provisioner-secret-namespace: rook-ceph
+        csi.storage.k8s.io/controller-expand-secret-name: rook-csi-rbd-provisioner
+        csi.storage.k8s.io/controller-expand-secret-namespace: rook-ceph
+        csi.storage.k8s.io/node-stage-secret-name: rook-csi-rbd-node
+        csi.storage.k8s.io/node-stage-secret-namespace: rook-ceph
+        csi.storage.k8s.io/fstype: ext4
+
+  # -- backups: Cinder 백업
+  - name: backups
+    spec:
+      failureDomain: host
+      replicated:
+        size: 3
+        requireSafeReplicaSize: true
+      parameters:
+        pg_num: "32"
+        pgp_num: "32"
+    storageClass:
+      enabled: true
+      name: rook-ceph-rbd-backups
+      isDefault: false
+      reclaimPolicy: Retain                        # 백업 데이터 보존
+      allowVolumeExpansion: true
+      mountOptions:
+        - discard
+      parameters:
+        imageFormat: "2"
+        imageFeatures: layering
+        csi.storage.k8s.io/provisioner-secret-name: rook-csi-rbd-provisioner
+        csi.storage.k8s.io/provisioner-secret-namespace: rook-ceph
+        csi.storage.k8s.io/controller-expand-secret-name: rook-csi-rbd-provisioner
+        csi.storage.k8s.io/controller-expand-secret-namespace: rook-ceph
+        csi.storage.k8s.io/node-stage-secret-name: rook-csi-rbd-node
+        csi.storage.k8s.io/node-stage-secret-namespace: rook-ceph
+        csi.storage.k8s.io/fstype: ext4
+
+  # -- images: Glance 이미지
+  - name: images
+    spec:
+      failureDomain: host
+      replicated:
+        size: 3
+        requireSafeReplicaSize: true
+      parameters:
+        pg_num: "32"
+        pgp_num: "32"
+    storageClass:
+      enabled: true
+      name: rook-ceph-rbd-images
+      isDefault: false
+      reclaimPolicy: Delete
+      allowVolumeExpansion: true
+      mountOptions:
+        - discard
+      parameters:
+        imageFormat: "2"
+        imageFeatures: layering
+        csi.storage.k8s.io/provisioner-secret-name: rook-csi-rbd-provisioner
+        csi.storage.k8s.io/provisioner-secret-namespace: rook-ceph
+        csi.storage.k8s.io/controller-expand-secret-name: rook-csi-rbd-provisioner
+        csi.storage.k8s.io/controller-expand-secret-namespace: rook-ceph
+        csi.storage.k8s.io/node-stage-secret-name: rook-csi-rbd-node
+        csi.storage.k8s.io/node-stage-secret-namespace: rook-ceph
+        csi.storage.k8s.io/fstype: ext4
+
+  # -- vms: Nova ephemeral disk
+  - name: vms
+    spec:
+      failureDomain: host
+      replicated:
+        size: 3
+        requireSafeReplicaSize: true
+      parameters:
+        pg_num: "32"
+        pgp_num: "32"
+    storageClass:
+      enabled: true
+      name: rook-ceph-rbd-vms
+      isDefault: false
+      reclaimPolicy: Delete
+      allowVolumeExpansion: true
+      mountOptions:
+        - discard
+      parameters:
+        imageFormat: "2"
+        imageFeatures: layering
+        csi.storage.k8s.io/provisioner-secret-name: rook-csi-rbd-provisioner
+        csi.storage.k8s.io/provisioner-secret-namespace: rook-ceph
+        csi.storage.k8s.io/controller-expand-secret-name: rook-csi-rbd-provisioner
+        csi.storage.k8s.io/controller-expand-secret-namespace: rook-ceph
+        csi.storage.k8s.io/node-stage-secret-name: rook-csi-rbd-node
+        csi.storage.k8s.io/node-stage-secret-namespace: rook-ceph
+        csi.storage.k8s.io/fstype: ext4
+
+  # -- ovn-data: OVN 데이터 (향후 전환 대비)
+  - name: ovn-data
+    spec:
+      failureDomain: host
+      replicated:
+        size: 3
+        requireSafeReplicaSize: true
+      parameters:
+        pg_num: "32"
+        pgp_num: "32"
+    storageClass:
+      enabled: true
+      name: rook-ceph-rbd-ovn
+      isDefault: false
+      reclaimPolicy: Retain                        # OVN 데이터 보존
+      allowVolumeExpansion: true
+      mountOptions:
+        - discard
+      parameters:
+        imageFormat: "2"
+        imageFeatures: layering
+        csi.storage.k8s.io/provisioner-secret-name: rook-csi-rbd-provisioner
+        csi.storage.k8s.io/provisioner-secret-namespace: rook-ceph
+        csi.storage.k8s.io/controller-expand-secret-name: rook-csi-rbd-provisioner
+        csi.storage.k8s.io/controller-expand-secret-namespace: rook-ceph
+        csi.storage.k8s.io/node-stage-secret-name: rook-csi-rbd-node
+        csi.storage.k8s.io/node-stage-secret-namespace: rook-ceph
+        csi.storage.k8s.io/fstype: ext4
+
+# =============================================================================
+# CephFileSystems — 사용 안 함
+# =============================================================================
+cephFileSystems: []
+
+# =============================================================================
+# CephObjectStores — 사용 안 함
+# =============================================================================
+cephObjectStores: []

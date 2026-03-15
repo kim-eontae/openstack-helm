@@ -1,0 +1,13 @@
+# ceph-adapter-rook: Rook Ceph → OpenStack namespace 연동
+# Ceph client key와 ceph.conf를 openstack namespace에 복사
+---
+
+ceph_cluster_namespace: rook-ceph
+
+secret_name: pvc-ceph-client-key
+configmap_name: ceph-etc
+
+labels:
+  job:
+    node_selector_key: openstack-control-plane
+    node_selector_value: enabled

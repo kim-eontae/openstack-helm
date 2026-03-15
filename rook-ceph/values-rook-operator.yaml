@@ -1,0 +1,29 @@
+# Rook Operator Helm Values
+# helm install rook-ceph rook-release/rook-ceph -n rook-ceph --create-namespace -f values-rook-operator.yaml
+#
+# CSI toleration 설정: Control Plane 노드에서도 PVC 마운트 가능하도록
+# (MariaDB, RabbitMQ 등 OpenStack 컴포넌트가 control-plane에 스케줄링될 수 있음)
+---
+
+# RBD만 사용 (CephFS 불필요)
+csi:
+  enableRbdDriver: true
+  enableCephfsDriver: false
+
+  # CSI provisioner — control-plane 노드에 스케줄링 허용
+  provisionerTolerations:
+    - key: node-role.kubernetes.io/control-plane
+      operator: Exists
+      effect: NoSchedule
+    - key: node-role.kubernetes.io/master
+      operator: Exists
+      effect: NoSchedule
+
+  # CSI plugin (DaemonSet) — 모든 노드에서 PVC 마운트 가능해야 함
+  pluginTolerations:
+    - key: node-role.kubernetes.io/control-plane
+      operator: Exists
+      effect: NoSchedule
+    - key: node-role.kubernetes.io/master
+      operator: Exists
+      effect: NoSchedule
